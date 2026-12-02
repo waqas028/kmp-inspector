@@ -12,7 +12,6 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
-import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
 import io.ktor.http.contentType
@@ -63,7 +62,7 @@ val KmpInspectorPlugin = createClientPlugin("KmpInspector", ::KmpInspectorPlugin
                     requestBytes = requestBody?.contentLength ?: 0,
                     responseBytes = 0,
                     timestampMillis = startedAt,
-                    requestHeaders = request.headers.build().toInspector(),
+                    requestHeaders = request.headers.build().asSent(requestBody),
                     requestBody = requestBody?.text(maxBodyBytes),
                     errorText = e.toString(),
                 ),
@@ -92,7 +91,7 @@ val KmpInspectorPlugin = createClientPlugin("KmpInspector", ::KmpInspectorPlugin
                 responseBytes = declared ?: responseText?.length?.toLong() ?: 0,
                 protocol = saved.response.version.toString(),
                 timestampMillis = startedAt,
-                requestHeaders = saved.request.headers.toInspector(),
+                requestHeaders = saved.request.headers.asSent(requestBody),
                 responseHeaders = saved.response.headers.toInspector(),
                 requestBody = requestBody?.text(maxBodyBytes),
                 responseBody = responseText,
@@ -106,9 +105,23 @@ val KmpInspectorPlugin = createClientPlugin("KmpInspector", ::KmpInspectorPlugin
 private fun Headers.toInspector(): List<HttpHeader> =
     entries().flatMap { (name, values) -> values.map { HttpHeader(name, it) } }
 
+/**
+ * The request headers as the engine sends them. By the time `Send` runs, Ktor has moved
+ * Content-Type off the headers and onto the body, so without this a copied cURL carries no type
+ * and curl or Postman guess wrong. Same precedence as the engine: body type, then body headers,
+ * then request headers.
+ */
+private fun Headers.asSent(body: OutgoingContent?): List<HttpHeader> {
+    val headers = toInspector()
+    val type = body?.contentType?.toString() ?: body?.headers?.get(HttpHeaders.ContentType) ?: return headers
+    return headers.filterNot { it.name.equals(HttpHeaders.ContentType, ignoreCase = true) } +
+        HttpHeader(HttpHeaders.ContentType, type)
+}
+
 private fun OutgoingContent.text(max: Int): String? = when (this) {
     is TextContent -> text.take(max)
-    is ByteArrayContent -> if (contentType.isText()) bytes().decodeToString().take(max) else null
+    // The base class, not the concrete ByteArrayContent, so submitForm's FormDataContent counts too.
+    is OutgoingContent.ByteArrayContent -> if (contentType.isText()) bytes().decodeToString().take(max) else null
     else -> null
 }
 

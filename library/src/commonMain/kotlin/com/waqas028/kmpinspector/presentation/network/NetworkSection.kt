@@ -686,11 +686,18 @@ internal fun shareableText(request: NetworkRequest, redact: Boolean = false): St
     }
 }
 
+/**
+ * Single-quoted throughout, the form a browser's "Copy as cURL" uses and that shells, Postman and
+ * Insomnia all parse. `--data-raw` sends the body as-is; `--data` would read a file for a leading @.
+ */
 internal fun curlFor(request: NetworkRequest, redact: Boolean = false): String = buildString {
-    append("curl -X ").append(request.method).append(" '").append(request.url).append("'")
-    request.requestHeaders.forEach { append(" \\\n  -H '").append(it.name).append(": ").append(it.displayValue(redact)).append("'") }
-    request.requestBody?.let { append(" \\\n  --data '").append(it).append("'") }
+    append("curl -X ").append(request.method).append(' ').append(shellQuoted(request.url))
+    request.requestHeaders.forEach { append(" \\\n  -H ").append(shellQuoted("${it.name}: ${it.displayValue(redact)}")) }
+    request.requestBody?.let { append(" \\\n  --data-raw ").append(shellQuoted(it)) }
 }
+
+/** A quote inside closes the string, adds an escaped quote and reopens it: `it's` → `'it'\''s'`. */
+private fun shellQuoted(text: String): String = "'" + text.replace("'", "'\\''") + "'"
 
 /** Plain text bodies are shown up to this many characters; one enormous Text node lays out slowly. */
 private const val RAW_BODY_LIMIT = 64 * 1024

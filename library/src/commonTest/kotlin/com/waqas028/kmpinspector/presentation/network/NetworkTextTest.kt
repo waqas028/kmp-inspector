@@ -47,6 +47,15 @@ class NetworkTextTest {
     }
 
     @Test
+    fun a_quote_in_the_url_or_body_does_not_end_the_shell_string_early() {
+        val curl = curlFor(
+            request.copy(url = "https://api.example.com/q?name=o'brien", requestBody = """{"name":"O'Brien"}"""),
+        )
+        assertTrue(curl.contains("""'https://api.example.com/q?name=o'\''brien'"""), curl)
+        assertTrue(curl.contains("""--data-raw '{"name":"O'\''Brien"}'"""), curl)
+    }
+
+    @Test
     fun a_long_single_line_body_is_cut_into_bounded_pieces_that_join_back() {
         val line = "<html>" + "x".repeat(64 * 1024) + "</html>"
         val chunks = chunkForDisplay(line, max = 4096)
