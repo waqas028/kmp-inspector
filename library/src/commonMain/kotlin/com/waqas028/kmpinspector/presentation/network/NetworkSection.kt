@@ -383,6 +383,11 @@ private fun NetworkDetail(request: NetworkRequest, state: InspectorState, pane: 
             )
         }
     }
+    // Only a body that is neither JSON nor a form is shown as plain text.
+    val rawChunks = remember(request.id, tab, node, form) {
+        if (node != null || form != null || body.isNullOrBlank()) emptyList()
+        else chunkForDisplay(body.take(RAW_BODY_LIMIT))
+    }
     val curl = remember(request.id) { curlFor(request) }
 
     // A lazy list, not a scrolling column: a large JSON body has thousands of rows and composing
@@ -436,7 +441,7 @@ private fun NetworkDetail(request: NetworkRequest, state: InspectorState, pane: 
 
         when (tab) {
             RequestDetailTab.Headers -> headerItems(request)
-            else -> bodyItems(body, request.contentType, bytes, node, rows, form, formRows, state, request.bodiesEvicted)
+            else -> bodyItems(body, request.contentType, bytes, node, rows, form, formRows, rawChunks, state, request.bodiesEvicted)
         }
 
         // Reveal the exact command, so the developer can see what went to the clipboard.
@@ -448,7 +453,8 @@ private fun NetworkDetail(request: NetworkRequest, state: InspectorState, pane: 
                         .border(1.dp, DebugPalette.line, RoundedCornerShape(4.dp))
                         .padding(12.dp),
                 ) {
-                    Text(curl, style = InspectorType.mono(11.sp, color = DebugPalette.textDim, lineHeight = 18.sp))
+                    // Capped: it holds the whole request body. The clipboard got it in full.
+                    Text(cappedForDisplay(curl), style = InspectorType.mono(11.sp, color = DebugPalette.textDim, lineHeight = 18.sp))
                 }
             }
         }
@@ -696,6 +702,51 @@ private fun shellQuoted(text: String): String = "'" + text.replace("'", "'\\''")
 /** Plain text bodies are shown up to this many characters; one enormous Text node lays out slowly. */
 private const val RAW_BODY_LIMIT = 64 * 1024
 
+/**
+ * The most characters handed to one Text. Compose lays out a whole Text however little of it is on
+ * screen, and a lazy list only skips work between its items, never inside one. So a large HTML
+ * error page, a body cut off mid-JSON or a base64 field held in one Text could freeze the
+ * inspector on open.
+ */
+private const val TEXT_CHUNK_CHARS = 4 * 1024
+
+/**
+ * Splits [text] into pieces of at most [max] characters for separate lazy items. Each cut goes
+ * just after a newline when one is near, and mid-line otherwise: minified HTML or JSON is often a
+ * single line. Joined back together, the pieces are exactly [text].
+ */
+internal fun chunkForDisplay(text: String, max: Int = TEXT_CHUNK_CHARS): List<String> {
+    if (text.length <= max) return listOf(text)
+    val out = ArrayList<String>(text.length / max + 1)
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(start + max, text.length)
+        if (end < text.length) {
+            val newline = text.lastIndexOf('\n', end - 1)
+            if (newline >= start + max / 2) end = newline + 1
+        }
+        out += text.substring(start, end)
+        start = end
+    }
+    return out
+}
+
+/** [text] cut to [TEXT_CHUNK_CHARS] for the screen, saying how much is left out. Copy keeps it whole. */
+internal fun cappedForDisplay(text: String): String =
+    if (text.length <= TEXT_CHUNK_CHARS) text
+    else text.substring(0, TEXT_CHUNK_CHARS) + omittedNote(text.length)
+
+private fun omittedNote(fullLength: Int): String =
+    " … ${formatBytes((fullLength - TEXT_CHUNK_CHARS).toLong())} more, copy to see it all"
+
+/** Rounded only at the outer corners, so consecutive items read as one panel. */
+private fun stackShape(index: Int, count: Int): RoundedCornerShape = when {
+    count == 1 -> RoundedCornerShape(4.dp)
+    index == 0 -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+    index == count - 1 -> RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp)
+    else -> RoundedCornerShape(0.dp)
+}
+
 private fun LazyListScope.bodyItems(
     body: String?,
     contentType: String?,
@@ -704,6 +755,7 @@ private fun LazyListScope.bodyItems(
     rows: List<JsonRow>,
     form: List<Pair<String, String>>?,
     formRows: List<JsonRow>?,
+    rawChunks: List<String>,
     state: InspectorState,
     evicted: Boolean,
 ) {
@@ -756,7 +808,8 @@ private fun LazyListScope.bodyItems(
             val plain = row is JsonRow.Leaf && row.depth == 0
             if (plain) {
                 val value = ((row as JsonRow.Leaf).node as? JsonNode.Str)?.value.orEmpty()
-                KeyValueRow(row.label.orEmpty(), value.ifEmpty { "—" })
+                // Capped: a form field can carry a whole base64 image.
+                KeyValueRow(row.label.orEmpty(), cappedForDisplay(value).ifEmpty { "—" })
                 Hairline(color = DebugPalette.lineFaint)
             } else {
                 Box(
@@ -773,38 +826,38 @@ private fun LazyListScope.bodyItems(
     }
 
     if (node == null) {
-        item("raw") {
-            val shown = if (body.length > RAW_BODY_LIMIT) body.substring(0, RAW_BODY_LIMIT) else body
-            Column(
-                Modifier.padding(top = 8.dp).fillMaxWidth()
-                    .background(DebugPalette.surface, RoundedCornerShape(4.dp))
-                    .padding(10.dp),
+        // One item per chunk, so only the part on screen is laid out.
+        itemsIndexed(rawChunks, key = { i, _ -> "raw-$i" }) { index, chunk ->
+            val last = index == rawChunks.lastIndex
+            Box(
+                Modifier
+                    .then(if (index == 0) Modifier.padding(top = 8.dp) else Modifier)
+                    .fillMaxWidth()
+                    .background(DebugPalette.surface, stackShape(index, rawChunks.size))
+                    .padding(start = 10.dp, end = 10.dp, top = if (index == 0) 10.dp else 0.dp, bottom = if (last) 10.dp else 0.dp),
             ) {
-                Text(shown, style = InspectorType.code)
-                if (shown.length < body.length) {
-                    Text(
-                        "… showing the first ${formatBytes(RAW_BODY_LIMIT.toLong())} of ${formatBytes(body.length.toLong())}",
-                        modifier = Modifier.padding(top = 8.dp),
-                        style = InspectorType.mono(10.5.sp, color = DebugPalette.textFaint),
-                    )
-                }
+                // The newline a chunk was cut after is the item boundary itself.
+                Text(chunk.removeSuffix("\n"), style = InspectorType.code)
+            }
+        }
+        if (body.length > RAW_BODY_LIMIT) {
+            item("raw-limit") {
+                Text(
+                    "… showing the first ${formatBytes(RAW_BODY_LIMIT.toLong())} of ${formatBytes(body.length.toLong())}",
+                    modifier = Modifier.padding(top = 8.dp),
+                    style = InspectorType.mono(10.5.sp, color = DebugPalette.textFaint),
+                )
             }
         }
         return
     }
 
     itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
-        val shape = when {
-            rows.size == 1 -> RoundedCornerShape(4.dp)
-            index == 0 -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
-            index == rows.lastIndex -> RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp)
-            else -> RoundedCornerShape(0.dp)
-        }
         Box(
             Modifier
                 .then(if (index == 0) Modifier.padding(top = 8.dp) else Modifier)
                 .fillMaxWidth()
-                .background(DebugPalette.surface, shape)
+                .background(DebugPalette.surface, stackShape(index, rows.size))
                 .padding(horizontal = 10.dp),
         ) {
             JsonRowView(row, state)
@@ -956,7 +1009,16 @@ private fun JsonRowView(row: JsonRow, state: InspectorState) {
                     withStyle(SpanStyle(color = DebugPalette.accent)) { append("${row.label}: ") }
                 }
                 when (val node = row.node) {
-                    is JsonNode.Str -> withStyle(SpanStyle(color = DebugPalette.ok)) { append("\"${node.value}\"") }
+                    is JsonNode.Str -> {
+                        // Capped: a 500 can arrive as JSON with a whole stack trace in one string.
+                        val whole = node.value.length <= TEXT_CHUNK_CHARS
+                        withStyle(SpanStyle(color = DebugPalette.ok)) {
+                            append(if (whole) "\"${node.value}\"" else "\"" + node.value.substring(0, TEXT_CHUNK_CHARS))
+                        }
+                        if (!whole) {
+                            withStyle(SpanStyle(color = DebugPalette.textFaint)) { append(omittedNote(node.value.length)) }
+                        }
+                    }
                     is JsonNode.Num -> withStyle(SpanStyle(color = DebugPalette.accent)) { append(node.raw) }
                     is JsonNode.Bool -> withStyle(SpanStyle(color = DebugPalette.accent)) { append(node.value.toString()) }
                     JsonNode.Null -> withStyle(SpanStyle(color = DebugPalette.textFaint, fontStyle = FontStyle.Italic)) {
