@@ -64,7 +64,7 @@ class KmpInspectorInterceptor @JvmOverloads constructor(
                         ?: peeked?.contentLength()?.coerceAtLeast(0) ?: 0,
                     protocol = response?.protocol?.toString() ?: "http/1.1",
                     timestampMillis = startedAt,
-                    requestHeaders = request.headers.toInspector(),
+                    requestHeaders = request.headersAsSent().toInspector(),
                     responseHeaders = response?.headers?.toInspector().orEmpty(),
                     requestBody = request.bodyText(),
                     responseBody = peeked?.string(),
@@ -73,6 +73,17 @@ class KmpInspectorInterceptor @JvmOverloads constructor(
                 ),
             )
         }
+    }
+
+    /**
+     * OkHttp sets Content-Type from the body after application interceptors run, replacing any
+     * value the app put on the request. Record that one, not the app's, or a form posted under a
+     * blanket `application/json` header is shown (and copied as cURL) as JSON. Only Content-Type:
+     * copying Content-Length or Accept-Encoding too would make a replayed cURL hang or print gzip.
+     */
+    private fun Request.headersAsSent(): Headers {
+        val type = body?.contentType() ?: return headers
+        return headers.newBuilder().set("Content-Type", type.toString()).build()
     }
 
     private fun Request.bodyText(): String? {

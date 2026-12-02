@@ -47,6 +47,15 @@ class NetworkTextTest {
     }
 
     @Test
+    fun a_quote_in_the_url_or_body_does_not_end_the_shell_string_early() {
+        val curl = curlFor(
+            request.copy(url = "https://api.example.com/q?name=o'brien", requestBody = """{"name":"O'Brien"}"""),
+        )
+        assertTrue(curl.contains("""'https://api.example.com/q?name=o'\''brien'"""), curl)
+        assertTrue(curl.contains("""--data-raw '{"name":"O'\''Brien"}'"""), curl)
+    }
+
+    @Test
     fun text_export_lists_sections_in_tab_order() {
         val text = shareableText(request)
         val order = listOf("Request headers", "Request body", "Response headers", "Response body").map { text.indexOf(it) }
