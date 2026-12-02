@@ -47,6 +47,32 @@ class NetworkTextTest {
     }
 
     @Test
+    fun a_long_single_line_body_is_cut_into_bounded_pieces_that_join_back() {
+        val line = "<html>" + "x".repeat(64 * 1024) + "</html>"
+        val chunks = chunkForDisplay(line, max = 4096)
+        assertTrue(chunks.size >= 16, chunks.size.toString())
+        assertTrue(chunks.all { it.length <= 4096 })
+        assertEquals(line, chunks.joinToString(""))
+    }
+
+    @Test
+    fun pieces_are_cut_just_after_a_newline_when_one_is_near() {
+        val text = (1..2000).joinToString("\n") { "line $it" }
+        val chunks = chunkForDisplay(text, max = 100)
+        assertEquals(text, chunks.joinToString(""))
+        assertTrue(chunks.dropLast(1).all { it.endsWith('\n') && it.length <= 100 })
+        assertEquals(listOf("short"), chunkForDisplay("short"))
+    }
+
+    @Test
+    fun a_huge_value_is_capped_on_screen_and_says_how_much_is_left_out() {
+        val shown = cappedForDisplay("a".repeat(200_000))
+        assertTrue(shown.length < 5_000, shown.length.toString())
+        assertTrue(shown.endsWith("more, copy to see it all"), shown.takeLast(60))
+        assertEquals("short", cappedForDisplay("short"))
+    }
+
+    @Test
     fun text_export_lists_sections_in_tab_order() {
         val text = shareableText(request)
         val order = listOf("Request headers", "Request body", "Response headers", "Response body").map { text.indexOf(it) }
